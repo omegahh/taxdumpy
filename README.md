@@ -407,6 +407,9 @@ except TaxRankError as e:
 
 ## API Reference
 
+See the [complete public API reference](docs/api_reference.md) for signatures,
+return values, lineage semantics, database readers, exceptions, and traversal.
+
 ### Core Classes
 
 **TaxDb**: In-memory dictionary-based database loaded from a pickle cache
