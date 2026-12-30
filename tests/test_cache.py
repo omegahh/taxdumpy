@@ -1,14 +1,17 @@
-"""Cache replacement must preserve the previous database after a failed build."""
+"""Cache freshness and safe replacement after a failed build."""
 
 import os
 import pickle
+import shutil
 import stat
+from functools import partial
 from unittest.mock import patch
 
 import pytest
 
 from taxdumpy import TaxDb, TaxdumpFileError, TaxSQLite
 from taxdumpy.cache import atomic_pickle_dump
+from taxdumpy.cli import main
 
 
 @pytest.mark.parametrize("filename", ["taxdump.pickle", "taxdump.sqlite"])
@@ -41,18 +44,46 @@ def test_interrupted_pickle_write_preserves_previous_cache(tmp_path):
 def test_failed_rebuild_preserves_existing_cache(cached_dir, filename):
     before = (cached_dir / filename).read_bytes()
     (cached_dir / "nodes.dmp").write_text("invalid nodes file")
-    from taxdumpy.cli import main
-
     assert main(["cache", "-d", str(cached_dir)]) == 1
     assert (cached_dir / filename).read_bytes() == before
     assert not list(cached_dir.glob("*.tmp"))
 
 
 def test_explicit_rebuild_reports_write_failure(cached_dir):
-    from taxdumpy.cli import main
-
     with patch("taxdumpy.taxdb.atomic_pickle_dump", side_effect=PermissionError("read only")):
         assert main(["cache", "-d", str(cached_dir)]) == 1
+
+
+@pytest.mark.parametrize("backend", [TaxDb, TaxSQLite, pytest.param(partial(TaxDb, fast=True), id="fast")])
+def test_copied_cache_accepts_identical_sources_with_new_mtimes(fast_cache_dir, temp_dir, backend):
+    copied = shutil.copytree(fast_cache_dir, temp_dir / "copy")
+    for source in copied.glob("*.dmp"):
+        metadata = source.stat()
+        os.utime(source, ns=(metadata.st_atime_ns, metadata.st_mtime_ns + 10_000_000_000))
+
+    with backend(copied) as db:
+        assert db.get_node(9606).name == "Homo sapiens"
+
+
+@pytest.mark.parametrize("backend", [TaxDb, TaxSQLite])
+def test_same_size_edits_require_explicit_rebuild(cached_dir, backend):
+    names = cached_dir / "names.dmp"
+    original = names.stat()
+    names.write_bytes(names.read_bytes().replace(b"Homo sapiens", b"HOMO SAPIENS"))
+    os.utime(names, ns=(original.st_atime_ns, original.st_mtime_ns + 10_000_000_000))
+
+    with backend(cached_dir) as db:
+        assert db.get_node(9606).name == "Homo sapiens"
+    assert main(["cache", "-d", str(cached_dir)]) == 0
+    with backend(cached_dir) as db:
+        assert db.get_node(9606).name == "HOMO SAPIENS"
+
+
+@pytest.mark.parametrize("backend", [TaxDb, TaxSQLite])
+def test_partially_missing_sources_invalidate_cache(cached_dir, backend):
+    (cached_dir / "merged.dmp").unlink()
+    with pytest.raises(TaxdumpFileError, match="stale"):
+        backend(cached_dir)
 
 
 @pytest.mark.parametrize("backend", [TaxDb, TaxSQLite])
@@ -63,8 +94,6 @@ def test_changed_sources_require_cli_rebuild_even_with_preserved_mtime(cached_di
     stat = names.stat()
     names.write_text(names.read_text().replace("Homo sapiens", "Updated Homo sapiens"))
     os.utime(names, ns=(stat.st_atime_ns, stat.st_mtime_ns))
-    from taxdumpy.cli import main
-
     with pytest.raises(TaxdumpFileError, match="stale"):
         backend(cached_dir)
     assert main(["cache", "-d", str(cached_dir)]) == 0
@@ -100,8 +129,6 @@ def test_old_pickle_requires_cli_rebuild_for_all_names(cached_dir, version):
     with pytest.raises(TaxdumpFileError, match="taxdumpy cache"):
         TaxDb(cached_dir)
     assert path.read_bytes() == before
-    from taxdumpy.cli import main
-
     assert main(["cache", "-d", str(cached_dir)]) == 0
     assert TaxDb(cached_dir).get_node(9606).name == "Homo sapiens"
     assert TaxDb(cached_dir).get_names(9606)["genbank common name"] == ("human",)

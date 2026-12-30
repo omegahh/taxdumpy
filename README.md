@@ -345,10 +345,16 @@ human = Taxon(9606, subset)
 
 ### Cache Freshness and Rebuilding
 
-New caches record source file sizes and modification times. Opening a stale
-full pickle or SQLite cache reports an error instead of rebuilding it. Missing, stale,
-or unreadable filtered caches raise an error; recreate them with
-`taxdumpy cache -f FILE` so the selection is explicit.
+When opening a SQLite, full pickle, or filtered pickle cache, taxdumpy checks
+the source filenames and byte sizes. Copying or extracting a directory with
+new modification times leaves the caches usable. Removing only some source
+files or changing a file's size makes the caches stale. During a build,
+taxdumpy also checks modification times to catch concurrent edits.
+
+**Same-size edits go undetected.** After editing a source file without changing
+its size, run `taxdumpy cache -d PATH` to rebuild both full caches. If you use a
+filtered cache, then run `taxdumpy cache -d PATH -f FILE` with your selection.
+The filtered command can reuse the full pickle, so rebuild the full caches first.
 
 Cache format 3 stores immutable nodes and all name classes. Older pickle and
 SQLite formats require a CLI rebuild, including format 2 caches. Valid caches

@@ -198,7 +198,8 @@ def test_filtered_build_reuses_fresh_full_cache(cached_dir):
 
 
 @pytest.mark.parametrize("filtered", [False, True])
-def test_source_changes_during_build_preserve_existing_caches(cached_dir, filtered, capsys):
+@pytest.mark.parametrize("same_size", [False, True])
+def test_source_changes_during_build_preserve_existing_caches(cached_dir, filtered, same_size, capsys):
     selection = cached_dir / "selected.txt"
     selection.write_text("9606\n")
     args = ["cache", "-d", str(cached_dir)]
@@ -211,7 +212,12 @@ def test_source_changes_during_build_preserve_existing_caches(cached_dir, filter
     def change_sources(path, data):
         atomic_pickle_dump(path, data)
         names = cached_dir / "names.dmp"
-        names.write_bytes(names.read_bytes() + b"\n")
+        if same_size:
+            original = names.stat()
+            names.write_bytes(names.read_bytes().replace(b"Homo sapiens", b"HOMO SAPIENS"))
+            os.utime(names, ns=(original.st_atime_ns, original.st_mtime_ns + 10_000_000_000))
+        else:
+            names.write_bytes(names.read_bytes() + b"\n")
 
     with patch("taxdumpy.taxdb.atomic_pickle_dump", side_effect=change_sources):
         assert main(args) == 1

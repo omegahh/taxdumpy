@@ -12,7 +12,7 @@ CACHE_FILE_MODE = 0o644
 
 
 def source_signature(directory: Path) -> dict[str, tuple[int, int]]:
-    """Cheap freshness metadata; absent sources allow standalone cache use."""
+    """Include mtimes so builders can detect same-size edits during a build."""
     result = {}
     for name in SOURCE_FILES:
         try:
@@ -23,15 +23,15 @@ def source_signature(directory: Path) -> dict[str, tuple[int, int]]:
     return result
 
 
-def cache_is_stale(path: Path, signature: dict | None = None) -> bool:
+def cache_is_stale(path: Path, signature: dict[str, tuple[int, int]] | None = None) -> bool:
+    """Compare source names and sizes on open, since copies can change mtimes."""
     current = source_signature(path.parent)
     if signature is not None:
-        # A completely source-free directory is a supported standalone-cache
-        # mode.  If any source remains, however, compare the complete key set
-        # as well as metadata so deleting a source file invalidates the cache.
-        if not current:
+        if not current:  # Standalone cache without any source files.
             return False
-        return current != signature
+        if current.keys() != signature.keys():
+            return True
+        return any(size != current[name][0] for name, (size, _) in signature.items())
     # Older caches have no source metadata. Preserve compatibility using mtimes.
     cache_mtime = path.stat().st_mtime_ns
     return any(mtime > cache_mtime for size, mtime in current.values())
